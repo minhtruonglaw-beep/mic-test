@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Kiểm tra micro (sandbox 1.4)</title>
+<!--
+  MICROPHONE SANDBOX 1.4 – công cụ tìm nguyên nhân lỗi "chỉ nhận giọng nói được 1 lần" trên iPhone.
+  Nguyên tắc: chỉ quan sát và ghi lại. Không tự khởi động lại micro, không dùng hẹn giờ để che lỗi
+  (hẹn giờ chỉ để GHI NHẬN chẩn đoán, không hủy/khởi động lại phiên).
+  Không dùng: bộ quản lý micro của app, Google Apps Script/Sheets, Service Worker, MP3, chấm điểm, lưu tiến độ.
+  Mỗi bài kiểm tra chỉ đổi MỘT yếu tố so với T1 (trừ T15 – mô phỏng cấu hình V3.3.1).
+  Mỗi bài chạy trên một lần tải trang riêng (đổi bài = tải lại trang); nhật ký và số liệu được giữ lại.
+  Nhật ký không ghi nội dung câu nói (chỉ số ký tự), không ghi thông tin cá nhân hay mã truy cập.
+-->
+<style>
+ :root{--bg:#f6f4ee;--card:#fff;--ink:#1d1d1f;--mut:#6b6b70;--line:#e2e0da;--ok:#1f7a4d;--no:#b3261e;--warn:#9a6700;--pri:#2f6f5e}
+ @media (prefers-color-scheme:dark){:root{--bg:#141517;--card:#1f2124;--ink:#f2f2f2;--mut:#a0a0a6;--line:#33363a;--warn:#d9a400}}
+ *{box-sizing:border-box}body{margin:0;font:16px/1.45 -apple-system,system-ui,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+ .wrap{max-width:760px;margin:0 auto;padding:14px 14px 80px}h1{font-size:20px;margin:6px 0 2px}.mut{color:var(--mut);font-size:13px}
+ .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:12px 0}
+ select,button{font:inherit}select{width:100%;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+ .btn{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;padding:10px 14px;cursor:pointer}
+ .btn.pri{background:var(--pri);color:#fff;border-color:var(--pri)}.btn.warn{border-color:var(--warn);color:var(--warn)}
+ button:disabled,select:disabled{opacity:.45}
+ .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+ #mic{width:120px;height:120px;border-radius:50%;border:0;background:var(--pri);color:#fff;font-size:16px;font-weight:700;display:block;margin:10px auto;touch-action:manipulation}
+ #mic.on{background:var(--no)}#mic.busy{background:#888}
+ #status{text-align:center;font-weight:600;min-height:24px}#said{text-align:center;color:var(--mut);min-height:22px}
+ .cnt{display:flex;justify-content:center;gap:14px;font-size:14px;margin-top:6px;flex-wrap:wrap}.cnt b{font-size:18px}
+ .ok{color:var(--ok)}.no{color:var(--no)}.warn{color:var(--warn)}
+ .banner{border-radius:10px;padding:10px;margin-top:8px;font-size:14px;border:1px solid var(--warn);color:var(--warn)}
+ table{width:100%;border-collapse:collapse;font-size:12px}td,th{border-bottom:1px solid var(--line);padding:5px 3px;text-align:left;vertical-align:top}
+ #log{font:11.5px/1.4 ui-monospace,Menlo,monospace;white-space:pre-wrap;max-height:360px;overflow:auto;background:var(--bg);border-radius:8px;padding:8px}
+ textarea{width:100%;font:12px ui-monospace,Menlo,monospace}
+ .cfg{font-size:13px;color:var(--mut);margin-top:6px}
+ details summary{cursor:pointer;font-weight:600}
+ label{display:flex;gap:6px;align-items:center;font-size:14px;margin:4px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+ <h1>Kiểm tra micro – sandbox 1.4</h1>
+ <div class="mut" id="env"></div>
+ <div id="swbanner"></div>
+
+ <div class="card">
+  <b>1. Chọn bài kiểm tra</b> <span class="mut">(đổi bài sẽ tự tải lại trang – nhật ký và số liệu được giữ)</span>
+  <select id="test"></select>
+  <div class="cfg" id="cfgtxt"></div>
+  <div class="mut" id="howto" style="margin-top:6px"></div>
+  <div id="nsbanner"></div>
+ </div>
+
+ <div class="card">
+  <div style="text-align:center">Đọc to: <b>“Nice to meet you.”</b></div>
+  <button id="mic">Bấm để nói</button>
+  <div id="status">Sẵn sàng</div>
+  <div id="said"></div>
+  <div class="cnt" id="cnt"></div>
+  <div class="row" style="justify-content:center;margin-top:10px">
+   <button class="btn" id="bStop">Dừng (stop)</button>
+   <button class="btn warn" id="bReset">Reset Micro</button>
+   <button class="btn" id="bBeep">Phát âm thanh (HTML audio)</button>
+   <button class="btn" id="bTts">Đọc mẫu (giọng máy)</button>
+  </div>
+ </div>
+
+ <div class="card">
+  <b>2. Tổng hợp theo bài kiểm tra</b>
+  <div class="mut">✓ có kết quả chính thức, kết thúc bình thường · ~ chỉ có kết quả tạm · ✗ không nhận được · ⏳ treo · R bị Reset · NS trình duyệt không hỗ trợ yếu tố của bài · ! không hợp lệ (điều kiện của bài không đạt hoặc có thao tác ngoài cấu hình) · ⊘ gián đoạn (tải lại/đóng trang) · * thử lại khi micro chưa xác nhận giải phóng · ? kết quả nghi ngờ (sự kiện có thể của phiên trước trên đối tượng dùng lại, còn âm thanh chưa xác nhận dừng, hoặc có can thiệp âm thanh) · Khớp = tổng lần thử bằng tổng kết luận + phiên đang chạy</div>
+  <div style="overflow:auto"><table id="sum"></table></div>
+ </div>
+
+ <div class="card">
+  <div class="row" style="justify-content:space-between"><b>3. Nhật ký sự kiện</b>
+   <span class="row"><button class="btn pri" id="bCopy">Sao chép toàn bộ nhật ký</button><button class="btn" id="bClear">Xóa</button></span></div>
+  <div id="copybox"></div>
+  <div id="log"></div>
+ </div>
+
+ <details class="card"><summary>Cấu hình tùy chỉnh (TC)</summary>
+  <div id="adv"></div>
+ </details>
+</div>
+
+<script>
+(function(){
+'use strict';
+var VER='mic-sandbox 1.4';
+var SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+var $=function(id){return document.getElementById(id.replace(/^#/,''))};
+/* ---------- Lưu trữ theo phiên bản (BUG-04, BUG-20) ----------
+   Số liệu của 1.4 nằm ở khóa riêng mt14-*; không bao giờ trộn với số liệu của 1.0–1.3.
+   Nhật ký cũ được giữ để đối chiếu, mỗi dòng ghi rõ phiên bản nguồn. */
+var K={log:'mt14-log',sum:'mt14-sum',sid:'mt14-sid',test:'mt14-test',custom:'mt14-custom',mig:'mt14-migrated',pend:'mt14-pending'};
+function LS(k,v){try{if(v===undefined)return localStorage.getItem(k);if(v===null)localStorage.removeItem(k);else localStorage.setItem(k,v)}catch(e){return null}}
+function jget(k,def,ok){try{var v=JSON.parse(LS(k)||'null');return v!=null&&ok(v)?v:def}catch(e){return def}}
+var PAGE=Math.random().toString(36).slice(2,7);
+
+/* ---------- Bài kiểm tra (giữ nguyên 18 bài) ---------- */
+var BASE={instance:'new',end:'natural',interim:false,maxAlt:1,session:'none',sessionFirst:'none',cancelTTS:false,unlockFirst:false,abortAfterEnd:false,preAudio:'none',needPre:'none',delay:0,overlap:false};
+var TESTS=[
+ ['T1','Tối giản (đối chứng)',{},'Bấm micro, đọc, chờ tự kết thúc. Lặp 10 lần.'],
+ ['T2','Tái sử dụng 1 đối tượng nhận diện',{instance:'reuse'},'Như T1. Lặp 5 lần.'],
+ ['T3','Bật kết quả tạm (interimResults)',{interim:true},'Như T1. Lặp 5 lần.'],
+ ['T4','maxAlternatives = 5',{maxAlt:5},'Như T1. Lặp 5 lần.'],
+ ['T5','Người dùng bấm dừng (stop)',{end:'stop'},'Bấm micro, đọc xong bấm micro (hoặc nút Dừng) để dừng. Lặp 5 lần.'],
+ ['T6','Gọi abort() sau khi đã kết thúc',{abortAfterEnd:true},'Như T1. Lặp 5 lần.'],
+ ['T7','Gọi speechSynthesis.cancel() trước mỗi lần',{cancelTTS:true},'Như T1. Lặp 5 lần.'],
+ ['T8','Mở khóa bằng câu đọc im lặng ở lần chạm đầu',{unlockFirst:true},'Như T1. Lặp 5 lần.'],
+ ['T9','Audio Session = playback trước khi nghe',{session:'playback'},'Như T1. Lặp 5 lần.'],
+ ['T10','Audio Session = auto trước khi nghe',{session:'auto'},'Như T1. Lặp 5 lần.'],
+ ['T11','Audio Session = play-and-record trước khi nghe',{session:'play-and-record'},'Như T1. Lặp 5 lần.'],
+ ['T12','Phát HTML audio (nút riêng) rồi mới bấm micro',{needPre:'html'},'Mỗi lần: bấm "Phát âm thanh (HTML audio)", nghe xong, rồi bấm micro. Lặp 5 lần.'],
+ ['T13','Bấm micro → phát HTML audio → tự mở micro khi phát xong',{preAudio:'html-auto'},'Bấm micro, nghe tiếng bíp, rồi đọc. Lặp 5 lần.'],
+ ['T14','Mở micro trễ 500 ms bằng hẹn giờ',{delay:500},'Như T1. Lặp 5 lần.'],
+ ['T15','Mô phỏng cấu hình V3.3.1 (không phải toàn bộ vòng đời micro của App)',{interim:true,maxAlt:5,cancelTTS:true,unlockFirst:true,abortAfterEnd:true,sessionFirst:'playback'},'Như T1. Lặp 5 lần. Chỉ gộp các cấu hình của V3.3.1, không chạy bộ quản lý micro của App.'],
+ ['T16','Cố tình mở chồng phiên (bấm khi phiên trước chưa kết thúc)',{overlap:true},'Bấm micro, khi đang nghe bấm micro lần nữa ngay. Lặp 5 lần.'],
+ ['T17','Giọng máy đọc mẫu → tự mở micro khi đọc xong',{preAudio:'tts-auto'},'Bấm micro, nghe giọng máy đọc, rồi đọc theo. Lặp 10 lần.'],
+ ['T18','Bấm "Đọc mẫu (giọng máy)" rồi mới bấm micro',{needPre:'tts'},'Mỗi lần: bấm "Đọc mẫu (giọng máy)", nghe xong, rồi bấm micro. Lặp 10 lần.']
+];
+function norm(c){var o=Object.assign({},BASE);Object.keys(BASE).forEach(function(k){if(c&&c[k]!==undefined&&typeof c[k]===typeof BASE[k])o[k]=c[k]});return o}
+function cfgKey(c){var s=JSON.stringify(norm(c)),h=0;for(var i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))|0;return 'TC-'+(h>>>0).toString(36).slice(0,5)}
+var TC=jget(K.custom,null,function(v){return typeof v==='object'});
+var testId=LS(K.test)||'T1';
+var CFG,TKEY;
+if(testId==='TC'&&TC){CFG=Object.freeze(norm(TC));TKEY=cfgKey(TC)}else{if(!TESTS.some(function(t){return t[0]===testId}))testId='T1';CFG=Object.freeze(norm(TESTS.filter(function(t){return t[0]===testId})[0][2]));TKEY=testId}
+
+/* ---------- Môi trường ---------- */
+var AS=navigator.audioSession&&('type' in navigator.audioSession)?navigator.audioSession:null;
+function sess(){return AS?String(AS.type):'NS'}
+function uaInfo(){var u=navigator.userAgent,ios=/OS (\d+)_(\d+)(?:_(\d+))? like Mac OS X/.exec(u),br=/CriOS/.test(u)?'Chrome iOS':/FxiOS/.test(u)?'Firefox iOS':/EdgiOS/.test(u)?'Edge iOS':/Zalo|FBAN|FBAV|Instagram|Line\//.test(u)?'trình duyệt trong ứng dụng (Zalo/FB…)':/Safari/.test(u)&&/iPhone|iPad/.test(u)?'Safari iOS':/Android/.test(u)?'Android':'máy tính';
+ var pwa=(navigator.standalone||(window.matchMedia&&matchMedia('(display-mode: standalone)').matches))?'PWA (màn hình chính)':'trình duyệt';
+ return {ios:ios?ios[1]+'.'+ios[2]+(ios[3]?'.'+ios[3]:''):'-',br:br,pwa:pwa}}
+var SW='đang kiểm tra';
+function envLine(){var i=uaInfo();return VER+' · trang '+PAGE+' · iOS '+i.ios+' · '+i.br+' · '+i.pwa+' · nhận giọng nói: '+(SR?(window.SpeechRecognition?'SpeechRecognition':'webkitSpeechRecognition'):'KHÔNG')+' · audioSession: '+(AS?'có ('+AS.type+')':'không hỗ trợ')+' · userActivation API: '+(navigator.userActivation?'có':'không')+' · Service Worker: '+SW}
+function act(){var u=navigator.userActivation;return u?('act='+(u.isActive?1:0)):'act=?'}
+
+/* ---------- Nhật ký & số liệu ---------- */
+var LOG=jget(K.log,[],Array.isArray).filter(function(x){return typeof x==='string'});
+var SUM=jget(K.sum,{},function(v){return typeof v==='object'&&!Array.isArray(v)});
+/* Nâng cấp: giữ nhật ký 1.0/1.1 (mt-log) và 1.2/1.3 (mt12-log), đánh dấu nguồn; KHÔNG lấy số liệu cũ. */
+if(!LS(K.mig)){var srcs=[['mt-log','1.0/1.1'],['mt12-log','1.2/1.3']],moved=[];
+ srcs.forEach(function(x){var old=jget(x[0],[],Array.isArray).filter(function(y){return typeof y==='string'&&y.indexOf('[cũ ')!==0});if(old.length){LOG=LOG.concat(old.slice(-1500).map(function(y){return '[cũ '+x[1]+'] '+y}));moved.push(x[1]+': '+Math.min(old.length,1500)+' dòng')}});
+ LS(K.mig,'1');if(moved.length)LOG.push('['+new Date().toISOString()+'][v1.4] đã chuyển nhật ký cũ để đối chiếu ('+moved.join('; ')+'); số liệu của các bản trước KHÔNG được dùng')}
+function save(){if(LOG.length>5000)LOG=LOG.slice(-5000);LS(K.log,JSON.stringify(LOG));LS(K.sum,JSON.stringify(SUM))}
+function clock(){var d=new Date();function p(n,l){return ('000'+n).slice(-(l||2))}return p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds())+'.'+p(d.getMilliseconds(),3)}
+function log(msg,a){var line='['+clock()+'][v1.4][P:'+PAGE+']'+(a?'[S'+a.id+' '+a.key+' +'+((performance.now()-a.t0)|0)+'ms]':'[-]')+' '+msg;LOG.push(line);save();
+ var el=$('#log');if(el){el.textContent=LOG.slice(-400).join('\n');el.scrollTop=el.scrollHeight}}
+function status(t){$('#status').textContent=t}
+var FIELDS=['a','ok','interim','fail','nostart','hung','reset','ns','invalid','interrupted','retryUnconf','suspect'];
+function stat(k){var c=SUM[k];if(!c||typeof c!=='object')c=SUM[k]={};FIELDS.forEach(function(f){if(typeof c[f]!=='number'||!isFinite(c[f]))c[f]=0});if(typeof c.seq!=='string')c.seq='';return c}
+
+/* ---------- Âm thanh dùng cho bài kiểm tra ---------- */
+var beepURL=(function(){var sr=16000,n=sr*0.35|0,b=new ArrayBuffer(44+n*2),v=new DataView(b);function w(o,s){for(var i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i))}
+ w(0,'RIFF');v.setUint32(4,36+n*2,true);w(8,'WAVE');w(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,sr,true);v.setUint32(28,sr*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,n*2,true);
+ for(var i=0;i<n;i++)v.setInt16(44+i*2,Math.sin(2*Math.PI*660*i/sr)*9000*Math.min(1,(n-i)/800),true);
+ var s='',u=new Uint8Array(b);for(var j=0;j<u.length;j++)s+=String.fromCharCode(u[j]);return 'data:audio/wav;base64,'+btoa(s)})();
+/* ---------- Lượt phát âm thanh (BUG-10, BUG-11, BUG-16, BUG-18) ----------
+   Mỗi lượt phát có mã riêng và trạng thái riêng:
+     playing → ended (trình duyệt xác nhận) | failed (lỗi) | timeout (hết giờ, CHƯA xác nhận) | stopped (đã gửi lệnh dừng, CHƯA xác nhận)
+     timeout/stopped → ended-late (sự kiện kết thúc đến muộn).
+   Hết giờ KHÔNG được coi là đã giải phóng âm thanh. Lượt chưa xác nhận kết thúc được ghi vào lần thử tiếp theo (cờ "?").
+   PRE (điều kiện "đã phát xong" cho T12/T18) bị xóa khi bắt đầu lượt mới và khi lượt bị hủy. */
+var PRE={ok:null,t:0};
+var audio=null,playSeq=0,PLAY=null,PLAYS=[],INTERV=[];   // INTERV: các can thiệp âm thanh chưa được gắn vào lần thử nào
+function playing(){return !!PLAY}
+function unconfAudio(){return PLAYS.filter(function(p){return p.state==='timeout'||p.state==='stopped'})}
+function audioStillOn(p){try{return p.kind==='tts'?!!(window.speechSynthesis&&speechSynthesis.speaking):!!(p.el&&!p.el.paused&&!p.el.ended)}catch(e){return '?'}}
+function endPlay(p,ok,why,cb){if(!p||p.fired)return;p.fired=true;clearTimeout(p.tt);if(PLAY===p)PLAY=null;p.state=ok?'ended':'failed';
+ log((p.kind==='html'?'HTML audio':'giọng máy')+' #'+p.id+' '+(ok?'phát xong (trình duyệt xác nhận)':'KHÔNG đạt: '+why)+' · session='+sess(),p.owner);
+ if(ok&&!p.owner){PRE.ok=p.kind;PRE.t=Date.now()}refreshButtons();cb&&cb(ok,why)}
+/** Hết giờ chờ sự kiện kết thúc: KHÔNG coi là đã giải phóng. Trạng thái = timeout (chưa xác nhận). */
+function timeoutPlay(p,cb){if(p.fired)return;p.fired=true;if(PLAY===p)PLAY=null;p.state='timeout';
+ log((p.kind==='html'?'HTML audio':'giọng máy')+' #'+p.id+' HẾT GIỜ chờ kết thúc – CHƯA xác nhận dừng (còn phát: '+audioStillOn(p)+') · không can thiệp tự động',p.owner);
+ refreshButtons();cb&&cb(false,'hết giờ chờ kết thúc')}
+/** Sự kiện kết thúc đến sau khi lượt đã hết giờ hoặc đã bị dừng. */
+function lateEnd(p,what){if(p.state==='timeout'||p.state==='stopped'){p.state='ended-late';log((p.kind==='html'?'HTML audio':'giọng máy')+' #'+p.id+' '+what+' ĐẾN MUỘN – nay đã xác nhận kết thúc',p.owner)}
+ else log((p.kind==='html'?'HTML audio':'giọng máy')+' #'+p.id+' '+what+' của lượt cũ – bỏ qua',p.owner)}
+function newPlay(kind,a){var p={id:++playSeq,kind:kind,owner:a||null,state:'playing'};PLAYS.push(p);if(PLAYS.length>50)PLAYS.shift();PLAY=p;refreshButtons();return p}
+/** Phát HTML audio. cb(ok, lý do). Hẹn giờ chẩn đoán 5 giây. */
+function playBeep(cb,a){if(PLAY){log('bỏ qua: đang có âm thanh chưa phát xong (#'+PLAY.id+')',a);cb&&cb(false,'đang có âm thanh khác');return}
+ if(!a)PRE.ok=null;var el;
+ try{el=new Audio();el.setAttribute('playsinline','')}catch(e){log('KHÔNG khởi tạo được HTML audio: '+(e.name||e.message),a);cb&&cb(false,'khởi tạo HTML audio lỗi');return}
+ var p=newPlay('html',a);p.el=el;audio=el;if(a)a.play=p;
+ p.tt=setTimeout(function(){timeoutPlay(p,cb)},5000);
+ el.onended=function(){if(PLAY===p&&!p.fired)endPlay(p,true,'',cb);else lateEnd(p,'sự kiện ended')};
+ el.onerror=function(){if(PLAY===p&&!p.fired)endPlay(p,false,'lỗi tải âm thanh',cb);else log('lỗi của lượt cũ #'+p.id+' – bỏ qua',a)};
+ try{el.src=beepURL;log('HTML audio #'+p.id+' play() · session='+sess(),a);var pr=el.play();if(pr&&pr.catch)pr.catch(function(e){if(PLAY===p&&!p.fired)endPlay(p,false,'play() lỗi '+(e.name||e.message),cb)})}
+ catch(e){endPlay(p,false,'play() lỗi '+(e.name||e.message),cb)}}
+function speakTTS(cb,a){if(PLAY){log('bỏ qua: đang có âm thanh chưa phát xong (#'+PLAY.id+')',a);cb&&cb(false,'đang có âm thanh khác');return}
+ if(!a)PRE.ok=null;
+ if(!('speechSynthesis' in window)){log('không có speechSynthesis',a);cb&&cb(false,'không hỗ trợ');return}
+ var u;try{u=new SpeechSynthesisUtterance('Nice to meet you.');u.lang='en-US'}catch(e){log('KHÔNG khởi tạo được câu đọc: '+e.name,a);cb&&cb(false,'khởi tạo lỗi');return}
+ var p=newPlay('tts',a);if(a)a.play=p;
+ p.tt=setTimeout(function(){timeoutPlay(p,cb)},8000);
+ u.onstart=function(){log('giọng máy #'+p.id+' onstart'+(PLAY===p?'':' (lượt cũ)')+' · session='+sess(),a)};
+ u.onend=function(){if(PLAY===p&&!p.fired)endPlay(p,true,'',cb);else lateEnd(p,'onend')};
+ u.onerror=function(e){if(PLAY===p&&!p.fired)endPlay(p,false,'onerror '+e.error,cb);else lateEnd(p,'onerror '+e.error)};
+ try{speechSynthesis.speak(u);log('giọng máy #'+p.id+' speak()',a)}catch(e){endPlay(p,false,'speak() lỗi '+e.name,cb)}}
+/** Can thiệp: dừng lượt phát (Reset). Chỉ là LỆNH dừng – trạng thái 'stopped' (chưa xác nhận). Ghi vào INTERV để gắn cờ cho lần thử sau. */
+function stopPlay(p,why,a){if(!p)return;var ok=true;
+ if(p.kind==='tts'){try{speechSynthesis.cancel()}catch(e){ok=false;log('speechSynthesis.cancel() NÉM LỖI '+e.name,a)}}
+ else{try{p.el.pause();p.el.removeAttribute('src')}catch(e){ok=false;log('dừng HTML audio NÉM LỖI '+e.name,a)}}
+ log('CAN THIỆP ÂM THANH: '+(p.kind==='tts'?'speechSynthesis.cancel()':'dừng HTML audio')+' cho lượt #'+p.id+' ('+why+')'+(ok?' – đã gửi lệnh, CHƯA được trình duyệt xác nhận':' – lệnh lỗi'),a);
+ if(!p.fired){p.fired=true;clearTimeout(p.tt)}if(p.state==='playing'||p.state==='timeout')p.state='stopped';if(PLAY===p)PLAY=null;
+ if(!p.owner&&PRE.ok){log('xóa điều kiện "đã phát" của lượt bị hủy',a);PRE.ok=null}
+ INTERV.push('#'+p.id+' '+(p.kind==='tts'?'cancel giọng máy':'dừng HTML audio'));refreshButtons()}
+/** Đặt Audio Session và KIỂM TRA giá trị thực tế. Trả về 'ns' | 'fail' | 'ok'. */
+function setSession(t,why,a){if(!AS){log('audioSession KHÔNG HỖ TRỢ ('+why+')',a);return 'ns'}
+ try{var b=AS.type;AS.type=t}catch(e){log('audioSession lỗi khi đặt '+t+': '+(e.name||e.message)+' ('+why+')',a);return 'fail'}
+ var ok=AS.type===t;log('audioSession '+b+' → '+t+' · thực tế = '+AS.type+(ok?'':' · KHÔNG ĐẶT ĐƯỢC')+' ('+why+')',a);return ok?'ok':'fail'}
+var touched=false,firstAS='n/a';
+function firstTouch(){if(touched)return;touched=true;
+ if(CFG.sessionFirst!=='none')firstAS=setSession(CFG.sessionFirst,'lần chạm đầu');
+ if(CFG.unlockFirst&&('speechSynthesis' in window)){try{var u=new SpeechSynthesisUtterance(' ');u.volume=0;u.lang='en-US';speechSynthesis.speak(u);log('mở khóa: câu đọc im lặng (speechSynthesis)')}catch(e){log('mở khóa lỗi '+e.message)}}}
+
+/* ---------- Phiên ----------
+   Giai đoạn: pending → starting → listening.  Kết luận (closed) ghi MỘT lần.
+   Giải phóng theo từng phiên: open · confirmed · unconfirmed · late-confirmed · none-created.
+   Kết quả nhận diện (recog) tách khỏi kết luận bài (verdict).
+   Cờ nghi ngờ "?" (BUG-15, BUG-16): dùng lại đối tượng khi chưa chắc sự kiện cũ đã hết; còn âm thanh chưa xác nhận kết thúc;
+   có can thiệp âm thanh trước lần thử. Cờ "*": còn phiên micro chưa xác nhận giải phóng. */
+var sid=+(LS(K.sid)||0)||0,cur=null,ALL=[],shared=null,sharedOwner=null,afterReset='';
+function valid(a){return !a.canceled&&!a.closed}
+function clrAll(a){Object.keys(a.tm).forEach(function(k){clearTimeout(a.tm[k])});a.tm={}}
+function arm(a,k,ms,fn){clearTimeout(a.tm[k]);a.tm[k]=setTimeout(function(){delete a.tm[k];fn()},ms)}
+function clr(a,k){clearTimeout(a.tm[k]);delete a.tm[k]}
+function markInvalid(a,why){if(!a.invalid){a.invalid=why;log('KHÔNG HỢP LỆ: '+why,a)}}
+function suspect(a,why){a.suspect=a.suspect||[];if(a.suspect.indexOf(why)<0){a.suspect.push(why);log('NGHI NGỜ: '+why,a)}}
+function openSess(){return ALL.filter(function(a){return a.release==='open'})}
+function unconfSess(){return ALL.filter(function(a){return a.release==='unconfirmed'})}
+function busyNow(){return openSess().length>0}
+function resetting(){return ALL.some(function(a){return a.resetting&&!a.resetDone})}
+/* Phiên đang chạy được ghi vào bộ nhớ: nếu trang bị tải lại/đóng giữa chừng, lần mở sau ghi nhận "GIÁN ĐOẠN" (BUG-21). */
+function pendSave(){LS(K.pend,JSON.stringify(ALL.filter(function(a){return !a.closed}).map(function(a){return {id:a.id,key:a.key}})))}
+var RECOG={FINAL:'có kết quả chính thức',INTERIM:'chỉ có kết quả tạm',NONE:'không có kết quả',NOSTART:'micro không mở (không có onstart)',HUNG:'phiên treo',CANCELED:'bị hủy trước khi có kết quả',EXC:'lỗi API (exception)',GONE:'trang bị tải lại/đóng'};
+var VERD={PASS:'THÀNH CÔNG',PARTIAL:'CHỈ CÓ KẾT QUẢ TẠM',FAIL:'THẤT BẠI',HUNG:'TREO',RESET:'BỊ RESET',NS:'NS – KHÔNG HỖ TRỢ',INVALID:'KHÔNG HỢP LỆ',INTERRUPTED:'GIÁN ĐOẠN'};
+/** Kết luận phiên – đúng một lần. code: OK | INTERIM | FAIL | NOSTART | HUNG | RESET | INVALID | EXC | INTERRUPTED */
+function conclude(a,code,why){if(a.closed)return;a.closed=true;['nostart','nores','resend','errend','hung','delay','stop'].forEach(function(k){clr(a,k)});
+ a.recog=code==='EXC'?'EXC':code==='INTERRUPTED'&&!a.final&&!a.interim?'GONE':a.final?'FINAL':a.interim?'INTERIM':code==='NOSTART'?'NOSTART':code==='HUNG'?'HUNG':(code==='RESET'||code==='INVALID')&&!a.started?'CANCELED':'NONE';
+ var v=code==='INTERRUPTED'?'INTERRUPTED':a.ns?'NS':(a.invalid||code==='INVALID')?'INVALID':code==='OK'?'PASS':code==='INTERIM'?'PARTIAL':code==='HUNG'?'HUNG':code==='RESET'?'RESET':'FAIL';a.verdict=v;a.code=code;
+ var c=stat(a.key),sym={PASS:'✓',PARTIAL:'~',FAIL:'✗',HUNG:'⏳',RESET:'R',NS:'NS',INVALID:'!',INTERRUPTED:'⊘'}[v];
+ if(v==='PASS')c.ok++;else if(v==='PARTIAL')c.interim++;else if(v==='FAIL'){c.fail++;if(code==='NOSTART')c.nostart++}else if(v==='HUNG')c.hung++;else if(v==='RESET')c.reset++;else if(v==='NS')c.ns++;else if(v==='INTERRUPTED')c.interrupted++;else c.invalid++;
+ if(a.retryUnconf){sym+='*';c.retryUnconf++}
+ if(a.suspect&&a.suspect.length){sym+='?';c.suspect++}
+ c.seq+=sym;c.last=why||'';save();pendSave();renderSum();
+ log('KẾT LUẬN BÀI: '+VERD[v]+(v==='INVALID'?' ('+(a.invalid||why)+')':v==='NS'?' (trình duyệt không hỗ trợ yếu tố của bài)':why?' ('+why+')':'')+' · KẾT QUẢ NHẬN DIỆN: '+RECOG[a.recog]+
+  ' · onend='+(a.ended?1:0)+(a.prevV?' · phiên trước: '+a.prevV:'')+(a.retryUnconf?' · thử lại khi còn phiên micro CHƯA xác nhận giải phóng ('+a.retryUnconf+')':'')+
+  (a.suspect&&a.suspect.length?' · NGHI NGỜ: '+a.suspect.join('; '):'')+(a.afterReset?' · phiên đầu sau Reset ('+a.afterReset+')':''),a);
+ if(a.afterReset)log('Sau Reset ('+a.afterReset+'): '+(a.recog==='FINAL'||a.recog==='INTERIM'?'micro NHẬN DIỆN ĐƯỢC lại không cần tải trang':'micro KHÔNG nhận diện được – có thể cần tải lại trang'),a);
+ if(a===cur)uiIdle(a)}
+function relText(){var u=unconfSess(),o=openSess(),au=unconfAudio();return (o.length?' · chưa kết thúc: '+o.map(function(x){return 'S'+x.id}).join(','):'')+(u.length?' · CHƯA xác nhận giải phóng: '+u.map(function(x){return 'S'+x.id}).join(','):'')+(au.length?' · âm thanh chưa xác nhận dừng: '+au.map(function(p){return '#'+p.id}).join(','):'')}
+function uiIdle(a){var m=$('#mic');m.classList.remove('on','busy');m.textContent='Bấm để nói';
+ var free=!busyNow();var t=a.closed?('Kết luận: '+VERD[a.verdict]+(a.suspect&&a.suspect.length?' (nghi ngờ)':'')+' · Nhận diện: '+RECOG[a.recog]):'';
+ status(t+(a.resetting&&!a.resetDone?' · đang chờ xác nhận Reset…':'')+relText()+(free?' – bấm để thử lại':' – bấm Reset Micro'));lockUI(!free||playing())}
+function lockUI(on){$('#test').disabled=on;Array.prototype.forEach.call(document.querySelectorAll('#adv select,#adv button'),function(x){x.disabled=on});refreshClear()}
+function refreshButtons(){var p=playing();$('#bBeep').disabled=CFG.needPre!=='html'||p;$('#bTts').disabled=CFG.needPre!=='tts'||p;if(cur&&!busyNow())$('#test').disabled=p;refreshClear()}
+/* BUG-21: không cho xóa nhật ký khi đang nhận diện, phát âm thanh hoặc Reset. */
+function refreshClear(){var b=$('#bClear');if(b)b.disabled=busyNow()||playing()||resetting()}
+function confirmEnd(a){var was=a.release;a.ended=true;
+ if(was==='unconfirmed'){a.release='late-confirmed';log('onend ĐẾN MUỘN – phiên S'+a.id+' nay đã xác nhận giải phóng'+relText(),a)}
+ else if(was==='open')a.release='confirmed';
+ if(sharedOwner===a)sharedOwner=null}
+/* BUG-15: với đối tượng dùng lại (T2), Web Speech API KHÔNG gắn mã phiên vào sự kiện. Sự kiện của phiên cũ đến muộn sẽ
+   rơi vào handler của phiên mới và không thể phân biệt chắc chắn. Sandbox chỉ đánh dấu NGHI NGỜ khi có dấu hiệu bất thường. */
+function reuseCheck(a,ev){if(a.cfg.instance==='reuse'&&!a.started)suspect(a,'nhận '+ev+' trước onstart trên đối tượng dùng lại – có thể là sự kiện của phiên trước')}
+function bind(r,a){
+ r.onstart=function(){if(!valid(a)){log('onstart ĐẾN MUỘN (phiên đã '+(a.canceled?'hủy':'kết luận')+') – chỉ ghi nhận',a);return}
+  a.started=true;a.phase='listening';clr(a,'nostart');log('onstart · session='+sess(),a);
+  if(a===cur){status('Đang nghe… hãy đọc');$('#mic').classList.remove('busy');$('#mic').classList.add('on');$('#mic').textContent=a.cfg.end==='stop'?'Bấm để dừng':'Đang nghe'}
+  arm(a,'nores',10000,function(){if(valid(a)&&!a.interim&&!a.final)log('CHẨN ĐOÁN: có onstart nhưng 10 giây chưa có kết quả',a)})};
+ r.onaudiostart=function(){log('onaudiostart'+(valid(a)?'':' (muộn)'),a)};r.onaudioend=function(){log('onaudioend'+(valid(a)?'':' (muộn)'),a)};
+ r.onsoundstart=function(){log('onsoundstart',a)};r.onsoundend=function(){log('onsoundend',a)};
+ r.onspeechstart=function(){log('onspeechstart',a)};r.onspeechend=function(){log('onspeechend',a)};
+ r.onresult=function(e){var last=e.results[e.results.length-1],t=(last&&last[0]&&last[0].transcript)||'',fin=!!(last&&last.isFinal);
+  if(!valid(a)){log('onresult ĐẾN MUỘN · final='+(fin?1:0)+' · '+t.length+' ký tự – không đổi kết luận',a);return}
+  reuseCheck(a,'onresult');
+  if(fin){if(t.trim())a.final=true}else if(t.trim())a.interim=true;a.nres++;
+  log('onresult #'+a.nres+' · final='+(fin?1:0)+' · phương án '+(last?last.length:0)+' · '+t.length+' ký tự',a);if(a===cur)$('#said').textContent=t;
+  clr(a,'nores');arm(a,'resend',4000,function(){if(valid(a)&&!a.ended)log('CHẨN ĐOÁN: có kết quả nhưng 4 giây chưa có onend',a)})};
+ r.onerror=function(e){if(!valid(a)){log('onerror ĐẾN MUỘN '+e.error+' – chỉ ghi nhận',a);return}
+  reuseCheck(a,'onerror');a.err=e.error;log('onerror '+e.error+(e.message?' ('+e.message+')':''),a);arm(a,'errend',3000,function(){if(valid(a)&&!a.ended)log('CHẨN ĐOÁN: có onerror nhưng 3 giây chưa có onend',a)})};
+ r.onnomatch=function(){log('onnomatch',a)};
+ r.onend=function(){a.nend=(a.nend||0)+1;
+  if(a.nend>1){log('onend TRÙNG LẶP lần '+a.nend+' – chỉ ghi nhận',a);return}
+  if(valid(a))reuseCheck(a,'onend');
+  var late=!valid(a);log('onend · session='+sess()+(late?' · đến sau khi phiên đã '+(a.canceled?'hủy/Reset':'kết luận')+' – xác nhận giải phóng':''),a);
+  confirmEnd(a);
+  if(a.cfg.abortAfterEnd&&!a.canceled&&!a.abortDone){a.abortDone=true;try{r.abort();log('abort() sau onend (yếu tố của bài, tối đa 1 lần)',a)}catch(x){log('abort() sau onend NÉM LỖI '+x.name,a)}}
+  if(!late){var code=a.final?'OK':a.interim?'INTERIM':(a.started?'FAIL':'NOSTART');conclude(a,code,a.err?'lỗi '+a.err:(code==='FAIL'?'không có kết quả':code==='NOSTART'?'không có onstart':''))}
+  pendSave();
+  if(a.resetting&&!a.resetDone)resetDone(a,true);
+  else if(a===cur||!busyNow())uiIdle(cur||a)};
+}
+/** Bắt đầu nhận diện cho phiên a. Mọi lỗi đồng bộ của API đều được bắt; phiên luôn được kết luận (BUG-19). */
+function begin(a){if(!valid(a)){log('begin() bị bỏ qua: phiên đã '+(a.canceled?'hủy':'kết luận')+' – không gọi start()',a);return}
+ if(a.cfg.cancelTTS&&('speechSynthesis' in window)){try{speechSynthesis.cancel();log('speechSynthesis.cancel()',a)}catch(e){log('speechSynthesis.cancel() NÉM LỖI '+e.name,a);markInvalid(a,'yếu tố "cancel giọng máy" không thực hiện được ('+e.name+')')}}
+ if(a.cfg.session!=='none'){var st=setSession(a.cfg.session,'trước khi nghe',a);if(st==='ns')a.ns=true;else if(st==='fail')markInvalid(a,'API có nhưng không đặt được audioSession = '+a.cfg.session)}
+ if(a.cfg.sessionFirst!=='none'){if(firstAS==='ns')a.ns=true;else if(firstAS!=='ok')markInvalid(a,'lần chạm đầu không đặt được audioSession = '+a.cfg.sessionFirst)}
+ var r;
+ try{if(a.cfg.instance==='reuse'){if(!shared){shared=new SR();log('tạo đối tượng dùng chung',a)}else{log('dùng lại đối tượng cũ',a);
+    if(sharedOwner&&sharedOwner!==a&&sharedOwner.release!=='confirmed'&&sharedOwner.release!=='late-confirmed')suspect(a,'đối tượng dùng lại khi phiên S'+sharedOwner.id+' chưa được trình duyệt xác nhận kết thúc')}
+   r=shared;sharedOwner=a}else{r=new SR();log('tạo đối tượng mới',a)}}
+ catch(e){log('new SpeechRecognition() NÉM LỖI '+e.name+': '+e.message,a);a.release='none-created';conclude(a,'EXC','constructor lỗi '+e.name);return}
+ a.r=r;a.phase='starting';
+ try{r.lang='en-US';r.continuous=false;r.interimResults=!!a.cfg.interim;r.maxAlternatives=a.cfg.maxAlt}
+ catch(e){log('gán thuộc tính nhận diện NÉM LỖI '+e.name+': '+e.message,a);a.release='none-created';markInvalid(a,'không áp dụng được cấu hình nhận diện ('+e.name+')');conclude(a,'EXC','gán thuộc tính lỗi');return}
+ bind(r,a);
+ try{log('start() · '+act()+' · audioSession thực tế='+sess()+relText(),a);r.start()}
+ catch(e){log('start() NÉM LỖI '+e.name+': '+e.message,a);a.release='confirmed';conclude(a,'NOSTART','start() lỗi '+e.name);return}
+ arm(a,'nostart',6000,function(){if(valid(a)&&!a.started){log('CHẨN ĐOÁN: 6 giây chưa có onstart',a);conclude(a,'NOSTART','không có onstart sau 6 giây')}});
+ arm(a,'hung',25000,function(){if(valid(a)&&!a.ended){log('CHẨN ĐOÁN: phiên bị treo (25 giây chưa có onend)',a);conclude(a,'HUNG',a.final||a.interim?'có kết quả nhưng không kết thúc':'không có kết quả, không kết thúc')}});
+ if(a===cur){status('Đang mở micro…');$('#mic').classList.add('busy')}}
+/** Lệnh dừng (BUG-17): chỉ khi phiên đang nghe, chưa dừng, không bị Reset/hủy/kết luận. Tối đa 1 lần mỗi phiên. */
+function stopSession(a,src){if(!a){return}
+ if(a.resetting||a.canceled){log('bỏ qua lệnh dừng ('+src+'): phiên đang Reset/đã hủy',a);return}
+ if(a.closed){log('bỏ qua lệnh dừng ('+src+'): phiên đã kết luận',a);return}
+ if(a.phase!=='listening'){log('bỏ qua lệnh dừng ('+src+'): micro chưa mở xong',a);return}
+ if(a.stopped){log('bỏ qua lệnh dừng ('+src+'): đã gọi stop() trước đó',a);return}
+ a.stopped=true;log('stop() ('+src+')',a);try{a.r.stop()}catch(e){log('stop() NÉM LỖI '+e.name+' – phiên vẫn mở, có thể bấm Reset Micro',a)}}
+function tapMic(){firstTouch();
+ if(!SR){status('Trình duyệt không hỗ trợ nhận giọng nói');return}
+ if(resetting()){status('Đang Reset – chờ xác nhận');log('bấm micro khi đang Reset → bỏ qua');return}
+ if(cur&&!cur.closed&&cur.phase==='listening'&&CFG.end==='stop'){stopSession(cur,'nút micro');return}
+ if(playing()&&!(PLAY.owner)){status('Âm thanh chưa phát xong – chờ rồi bấm micro');log('bấm micro khi âm thanh #'+PLAY.id+' chưa phát xong → không mở phiên');return}
+ var blocking=openSess();
+ if(blocking.length){if(!CFG.overlap){status('Phiên '+blocking.map(function(x){return 'S'+x.id}).join(',')+' chưa kết thúc – chờ, hoặc bấm Reset Micro');log('bấm micro khi phiên trước chưa kết thúc → không mở phiên mới'+relText());return}
+  log('MỞ CHỒNG PHIÊN (yếu tố của bài T16): '+blocking.map(function(x){return 'S'+x.id}).join(',')+' chưa kết thúc')}
+ var a={id:++sid,key:TKEY,cfg:CFG,t0:performance.now(),tm:{},nres:0,phase:'pending',release:'open',prevV:cur?(cur.verdict?VERD[cur.verdict]:'chưa kết luận'):'',ns:false};
+ var un=unconfSess();if(un.length){a.retryUnconf=un.map(function(x){return 'S'+x.id}).join(',');log('LƯU Ý: thử lại khi còn phiên micro CHƯA xác nhận giải phóng: '+a.retryUnconf,a)}
+ var ua=unconfAudio();if(ua.length)suspect(a,'còn âm thanh chưa được xác nhận kết thúc: '+ua.map(function(p){return '#'+p.id+' ('+p.state+')'}).join(','));
+ if(INTERV.length){suspect(a,'có can thiệp âm thanh trước lần thử: '+INTERV.join(', '));INTERV=[]}
+ if(afterReset){a.afterReset=afterReset;afterReset=''}
+ if(CFG.needPre==='none'&&PRE.ok&&Date.now()-PRE.t<60000)markInvalid(a,'có phát '+PRE.ok+' ngoài cấu hình của bài ngay trước lần thử');
+ LS(K.sid,String(sid));cur=a;ALL.push(a);stat(a.key).a++;save();pendSave();renderCounts();$('#said').textContent='';lockUI(true);
+ log('=== LẦN THỬ '+stat(a.key).a+' (sandbox 1.4) · '+JSON.stringify(CFG),a);
+ if(CFG.needPre!=='none'){var okPre=PRE.ok===CFG.needPre&&Date.now()-PRE.t<60000;log('điều kiện trước khi bấm ('+CFG.needPre+'): '+(okPre?'ĐẠT':'KHÔNG ĐẠT – lượt phát gần nhất chưa phát xong thành công'),a);
+  PRE.ok=null;if(!okPre){a.release='none-created';conclude(a,'INVALID','bài yêu cầu phát '+(CFG.needPre==='tts'?'giọng máy':'HTML audio')+' thành công trước khi bấm micro');return}}
+ PRE.ok=null;
+ if(CFG.preAudio==='html-auto'||CFG.preAudio==='tts-auto'){var tts=CFG.preAudio==='tts-auto';status(tts?'Giọng máy đang đọc…':'Đang phát âm thanh…');
+  (tts?speakTTS:playBeep)(function(ok,why){if(!valid(a)){log('callback âm thanh đến sau khi phiên đã hủy – không mở micro',a);return}
+   if(!ok){a.release='none-created';markInvalid(a,(tts?'giọng máy':'HTML audio')+' không phát xong ('+why+')');conclude(a,'INVALID',why);return}
+   log('mở micro trong callback '+(tts?'giọng máy':'HTML audio')+' (ngoài thao tác bấm)',a);begin(a)},a);
+  if(!a.play&&valid(a)){a.release='none-created';conclude(a,'INVALID','không phát được âm thanh')}return}
+ if(CFG.delay>0){log('chờ '+CFG.delay+'ms (hẹn giờ)',a);status('Đang chờ '+CFG.delay+'ms…');arm(a,'delay',CFG.delay,function(){begin(a)});return}
+ begin(a)}
+/* ---------- Reset Micro (BUG-10, BUG-13, BUG-18) ----------
+   Mỗi phiên chỉ được Reset MỘT lần: một lệnh abort(), một hẹn giờ 3 giây, một kết luận.
+   Reset cũng dừng lượt phát âm thanh đang chạy bằng nút riêng (can thiệp – được ghi và gắn cờ cho lần thử sau). */
+function resetDone(a,ok){if(a.resetDone)return;a.resetDone=true;clearTimeout(a.rt);
+ if(ok){log('Reset S'+a.id+': trình duyệt XÁC NHẬN kết thúc (onend sau '+((performance.now()-a.rt0)|0)+'ms)',a);afterReset=afterReset||'đã xác nhận'}
+ else if(a.release==='open'){a.release='unconfirmed';afterReset='chưa xác nhận';
+  log('Reset S'+a.id+': 3 giây KHÔNG có onend – CHƯA xác nhận micro được giải phóng. Cho phép thử lại để chẩn đoán (lần thử sau đánh dấu *)',a)}
+ if(!a.closed)conclude(a,'RESET',ok?'reset có xác nhận':'reset chưa có xác nhận');
+ pendSave();if(cur)uiIdle(cur)}
+function resetMic(){firstTouch();var did=false;
+ if(PLAY&&!PLAY.owner){stopPlay(PLAY,'Reset khi đang phát bằng nút riêng');did=true;status('Đã dừng âm thanh – phát lại trước khi bấm micro')}
+ ALL.forEach(function(a){
+  if(a.resetting&&!a.resetDone){log('Reset S'+a.id+' đang được xử lý – bỏ qua lần bấm thêm',a);did=true;return}
+  if(a.phase==='pending'&&!a.closed){clrAll(a);a.canceled=true;a.resetting=a.resetDone=true;
+   if(a.play&&PLAY===a.play)stopPlay(a.play,'Reset khi phiên S'+a.id+' đang chờ',a);
+   a.release='none-created';log('Reset S'+a.id+': hủy phiên đang chờ ('+(CFG.preAudio!=='none'?'chờ âm thanh':'chờ hẹn giờ')+') – chưa tạo đối tượng nhận diện, micro chưa được mở',a);
+   afterReset='hủy khi đang chờ';conclude(a,'RESET','hủy khi đang chờ');did=true;return}
+  if(a.release!=='open'||!a.r)return;
+  a.resetting=true;a.canceled=true;a.rt0=performance.now();did=true;clrAll(a);log('Reset S'+a.id+': gọi abort() (một lần)',a);
+  a.rt=setTimeout(function(){resetDone(a,false)},3000);refreshClear();
+  try{a.r.abort()}catch(e){log('abort() NÉM LỖI '+e.name+' – chờ hết 3 giây để kết luận chưa xác nhận',a)}});
+ if(!did){shared=null;sharedOwner=null;log('Reset Micro: không có phiên đang mở · bỏ đối tượng dùng chung'+relText());status('Không có phiên đang mở'+relText());return}
+ shared=null;sharedOwner=null;if(cur&&cur.resetting&&!cur.resetDone)status('Đang reset… chờ trình duyệt xác nhận'+relText())}
+/* BUG-21: trang bị tải lại/đóng khi còn phiên chưa kết luận → ghi GIÁN ĐOẠN ngay (localStorage ghi đồng bộ). */
+function onLeave(){ALL.forEach(function(a){if(!a.closed){log('phiên S'+a.id+' bị GIÁN ĐOẠN do tải lại/đóng trang',a);conclude(a,'INTERRUPTED','tải lại/đóng trang')}});pendSave()}
+window.addEventListener('pagehide',onLeave);window.addEventListener('beforeunload',onLeave);
+/* Lần mở trang: phiên còn ghi "đang chạy" từ lần trước (trang bị đóng đột ngột) → ghi GIÁN ĐOẠN. */
+(function(){var pend=jget(K.pend,[],Array.isArray);pend.forEach(function(x){if(!x||typeof x.key!=='string')return;var c=stat(x.key);c.interrupted++;c.seq+='⊘';
+  LOG.push('['+clock()+'][v1.4][P:'+PAGE+'] phiên S'+x.id+' ('+x.key+') của lần mở trang trước không được kết luận – ghi GIÁN ĐOẠN')});if(pend.length){LS(K.pend,'[]');save()}})();
+/** Kiểm tra tính toàn vẹn: tổng số lần thử = tổng các kết luận + số phiên chưa kết luận. */
+function integrity(k){var c=stat(k),done=c.ok+c.interim+c.fail+c.hung+c.reset+c.ns+c.invalid+c.interrupted,open=ALL.filter(function(a){return a.key===k&&!a.closed}).length;return {ok:c.a===done+open,a:c.a,done:done,open:open}}
+
+/* ---------- Giao diện ---------- */
+function cfgText(c){var t=[];t.push('đối tượng: '+(c.instance==='new'?'mới mỗi lần':'dùng lại'));t.push('kết thúc: '+(c.end==='stop'?'bấm dừng':'tự kết thúc'));t.push('interim: '+(c.interim?'bật':'tắt'));t.push('maxAlternatives: '+c.maxAlt);
+ t.push('audioSession: '+(c.session==='none'?'không can thiệp':c.session)+(c.sessionFirst!=='none'?' (lần chạm đầu: '+c.sessionFirst+')':''));if(c.cancelTTS)t.push('cancel giọng máy');if(c.unlockFirst)t.push('mở khóa câu im lặng');if(c.abortAfterEnd)t.push('abort sau onend');
+ if(c.preAudio!=='none')t.push(c.preAudio==='tts-auto'?'giọng máy rồi tự mở micro':'HTML audio rồi tự mở micro');if(c.needPre!=='none')t.push('phát '+(c.needPre==='tts'?'giọng máy':'HTML audio')+' bằng nút riêng');if(c.delay)t.push('trễ '+c.delay+'ms');if(c.overlap)t.push('cho phép mở chồng phiên');return t.join(' · ')}
+function renderCounts(){var c=stat(TKEY);$('#cnt').innerHTML='<span>Thử <b>'+c.a+'</b></span><span class="ok">✓ <b>'+c.ok+'</b></span><span class="warn">~ <b>'+c.interim+'</b></span><span class="no">✗ <b>'+c.fail+'</b></span><span class="warn">⏳ <b>'+c.hung+'</b></span>'+(c.ns?'<span>NS <b>'+c.ns+'</b></span>':'')+(c.invalid?'<span>! <b>'+c.invalid+'</b></span>':'')+(c.interrupted?'<span>⊘ <b>'+c.interrupted+'</b></span>':'')+(c.suspect?'<span>? <b>'+c.suspect+'</b></span>':'')+'<span class="mut">'+c.seq.slice(-30)+'</span>'}
+function sumKeys(){var ks=TESTS.map(function(t){return t[0]});Object.keys(SUM).forEach(function(k){if(/^TC-/.test(k))ks.push(k)});return ks}
+function label(k){var t=TESTS.filter(function(x){return x[0]===k})[0];return t?t[1]:'Tùy chỉnh '+k+(SUM[k]&&SUM[k].cfg?' ('+SUM[k].cfg+')':'')}
+function renderSum(){var h='<tr><th>Bài</th><th>Thử</th><th>✓</th><th>~</th><th>✗</th><th>Không onstart</th><th>⏳</th><th>R</th><th>NS</th><th>!</th><th>⊘</th><th>*</th><th>?</th><th>Khớp</th><th>Chuỗi kết quả</th></tr>';
+ sumKeys().forEach(function(k){var c=SUM[k];if(!c||!c.a)return;c=stat(k);var ig=integrity(k);h+='<tr><td>'+k+'</td><td>'+c.a+'</td><td class="ok">'+c.ok+'</td><td class="warn">'+c.interim+'</td><td class="no">'+c.fail+'</td><td>'+c.nostart+'</td><td class="warn">'+c.hung+'</td><td>'+c.reset+'</td><td>'+c.ns+'</td><td>'+c.invalid+'</td><td>'+c.interrupted+'</td><td>'+c.retryUnconf+'</td><td>'+c.suspect+'</td><td>'+(ig.ok?'✓':'<b class="no">LỆCH</b>')+'</td><td>'+c.seq+'</td></tr>'});
+ $('#sum').innerHTML=h;renderCounts()}
+function renderAdv(){var c=TC?norm(TC):norm({}),h='';
+ function sel(k,opts){return '<label>'+k+' <select data-k="'+k+'">'+opts.map(function(o){return '<option'+(String(c[k])===String(o)?' selected':'')+'>'+o+'</option>'}).join('')+'</select></label>'}
+ h+=sel('instance',['new','reuse'])+sel('end',['natural','stop'])+sel('interim',['false','true'])+sel('maxAlt',['1','5'])+sel('session',['none','auto','playback','play-and-record'])+sel('sessionFirst',['none','auto','playback','play-and-record'])+sel('cancelTTS',['false','true'])+sel('unlockFirst',['false','true'])+sel('abortAfterEnd',['false','true'])+sel('preAudio',['none','html-auto','tts-auto'])+sel('delay',['0','300','500','1000'])+sel('overlap',['false','true']);
+ $('#adv').innerHTML=h+'<p class="mut">Mỗi cấu hình tùy chỉnh có mã riêng (TC-xxxxx) và số liệu riêng.</p><button class="btn" id="bTC">Chạy cấu hình tùy chỉnh – tải lại trang</button>';
+ $('#bTC').onclick=function(){if(busyNow())return;var o={};Array.prototype.forEach.call($('#adv').querySelectorAll('select'),function(s){var v=s.value;o[s.dataset.k]=v==='true'?true:v==='false'?false:/^\d+$/.test(v)?+v:v});
+  LS(K.custom,JSON.stringify(o));LS(K.test,'TC');var k=cfgKey(o);stat(k).cfg=cfgText(norm(o));save();log('--- chuyển sang '+k+': '+JSON.stringify(o)+' (tải lại trang)');location.reload()}}
+var s=$('#test');TESTS.forEach(function(t){var o=document.createElement('option');o.value=t[0];o.textContent=t[0]+' – '+t[1];s.appendChild(o)});
+if(testId==='TC'){var o=document.createElement('option');o.value='TC';o.textContent=TKEY+' – cấu hình tùy chỉnh';s.appendChild(o)}
+s.value=testId;
+s.onchange=function(){if(busyNow()){s.value=testId;status('Đang nhận diện – không đổi bài được');return}LS(K.test,s.value);log('--- đổi sang bài '+s.value+' (tải lại trang để bắt đầu sạch)');location.reload()};
+var tt=TESTS.filter(function(x){return x[0]===testId})[0];
+$('#cfgtxt').textContent=cfgText(CFG);$('#howto').textContent='Cách làm: '+(tt?tt[3]:'Như T1.');
+var NEEDS_AS=CFG.session!=='none'||CFG.sessionFirst!=='none';
+if(NEEDS_AS&&!AS)$('#nsbanner').innerHTML='<div class="banner">Trình duyệt này KHÔNG hỗ trợ navigator.audioSession. Bài này được ghi là NS (Not Supported), không tính là thành công.</div>';
+/* BUG-07: chỉ bật các nút thuộc cấu hình của bài; nút ngoài cấu hình bị vô hiệu hóa. */
+$('#bStop').disabled=CFG.end!=='stop';refreshButtons();
+$('#mic').addEventListener('click',tapMic);
+$('#bStop').onclick=function(){firstTouch();stopSession(cur,'nút Dừng')};
+$('#bReset').onclick=resetMic;
+$('#bBeep').onclick=function(){firstTouch();if(busyNow()){status('Đang nhận diện – chưa phát được');return}if(playing()){status('Âm thanh trước chưa phát xong');return}status('Đang phát…');playBeep(function(ok,why){status(ok?'Đã phát xong – bấm micro':'Phát không thành công: '+why+' – phát lại trước khi bấm micro')})};
+$('#bTts').onclick=function(){firstTouch();if(busyNow()){status('Đang nhận diện – chưa đọc được');return}if(playing()){status('Âm thanh trước chưa phát xong');return}status('Giọng máy đang đọc…');speakTTS(function(ok,why){status(ok?'Đã đọc xong – bấm micro':'Giọng máy không đọc được: '+why+' – đọc lại trước khi bấm micro')})};
+$('#bClear').onclick=function(){if(busyNow()||playing()||resetting()){status('Không xóa được khi đang nhận diện, phát âm thanh hoặc Reset');log('từ chối xóa nhật ký: đang có hoạt động');return}if(!confirm('Xóa toàn bộ nhật ký và số liệu của sandbox 1.4?'))return;LOG=[];SUM={};save();$('#log').textContent='';renderSum()};
+$('#bCopy').onclick=function(){var head='=== '+envLine()+'\n=== UA: '+navigator.userAgent+'\n=== Tổng hợp:\n'+sumKeys().filter(function(k){return SUM[k]&&SUM[k].a}).map(function(k){var c=stat(k);return k+' '+label(k)+': thử '+c.a+' · ✓'+c.ok+' · ~'+c.interim+' · ✗'+c.fail+' (không onstart '+c.nostart+') · ⏳'+c.hung+' · R'+c.reset+' · NS'+c.ns+' · !'+c.invalid+' · ⊘'+c.interrupted+' · *'+c.retryUnconf+' · ?'+c.suspect+' · chuỗi '+c.seq}).join('\n')+'\n=== Nhật ký:\n';
+ var txt=head+LOG.join('\n');function show(){$('#copybox').innerHTML='<textarea rows="8" readonly></textarea><p class="mut">Chọn toàn bộ chữ trong ô rồi sao chép.</p>';var x=$('#copybox').querySelector('textarea');x.value=txt;x.focus();x.select()}
+ try{navigator.clipboard.writeText(txt).then(function(){status('Đã sao chép nhật ký ('+LOG.length+' dòng)')},show)}catch(e){show()}};
+/* Trang bị ẩn (khóa màn hình, chuyển ứng dụng) trong lúc thử: ngoài cấu hình → đánh dấu không hợp lệ. */
+document.addEventListener('visibilitychange',function(){var hid=document.visibilityState==='hidden';log('trang '+(hid?'bị ẩn':'hiện lại')+' · session='+sess());if(hid)openSess().forEach(function(a){if(valid(a))markInvalid(a,'trang bị ẩn trong lúc thử')})});
+renderAdv();renderSum();
+function swCheck(){if(!('serviceWorker' in navigator)){SW='không hỗ trợ';ready();return}
+ var ctl=navigator.serviceWorker.controller;navigator.serviceWorker.getRegistration().then(function(reg){SW=ctl?'BỊ KIỂM SOÁT ('+(reg?reg.scope:'?')+')':(reg?'có đăng ký nhưng không kiểm soát trang ('+reg.scope+')':'không có');ready()}).catch(function(){SW=ctl?'BỊ KIỂM SOÁT':'không có';ready()})}
+function ready(){$('#env').textContent=envLine();if(/BỊ KIỂM SOÁT/.test(SW))$('#swbanner').innerHTML='<div class="banner">Trang này đang bị Service Worker kiểm soát. Hãy chạy sandbox ở địa chỉ riêng (repo GitHub riêng) theo hướng dẫn.</div>';
+ log('=== mở trang · bài '+TKEY+' · '+envLine())}
+window.__SB={get cur(){return cur},get all(){return ALL},openN:function(){return openSess().length},unconf:function(){return unconfSess().map(function(a){return a.id})},stat:stat,integrity:integrity,plays:function(){return PLAYS.map(function(p){return {id:p.id,kind:p.kind,state:p.state}})},get pre(){return PRE.ok},playing:playing};   // chỉ để kiểm thử tự động
+swCheck();
+})();
+</script>
+</body>
+</html>
