@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Thử nghiệm phương án B – ghi âm và nhận dạng trên máy</title>
+<!--
+  ASR-TEST 1.0 – thử nghiệm phương án B.
+  Trang này KHÔNG dùng SpeechRecognition / webkitSpeechRecognition của Safari (để tránh lỗi WebKit 321436).
+  Ghi âm bằng getUserMedia + Web Audio, rồi nhận dạng NGAY TRÊN MÁY bằng mô hình mở (Moonshine / Whisper) qua Transformers.js.
+  Không gửi giọng nói ra ngoài. Mô hình tải từ Hugging Face lần đầu, sau đó trình duyệt lưu lại.
+  Nhật ký không ghi nội dung câu nói của người dùng (chỉ ghi số từ, độ khớp, thời gian).
+-->
+<style>
+ :root{--bg:#f6f4ee;--card:#fff;--ink:#1d1d1f;--mut:#6b6b70;--line:#e2e0da;--ok:#1f7a4d;--no:#b3261e;--warn:#9a6700;--pri:#2f6f5e}
+ @media (prefers-color-scheme:dark){:root{--bg:#141517;--card:#1f2124;--ink:#f2f2f2;--mut:#a0a0a6;--line:#33363a;--warn:#d9a400}}
+ *{box-sizing:border-box}body{margin:0;font:16px/1.45 -apple-system,system-ui,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+ .wrap{max-width:760px;margin:0 auto;padding:14px 14px 80px}h1{font-size:20px;margin:6px 0 2px}.mut{color:var(--mut);font-size:13px}
+ .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:12px 0}
+ select,button{font:inherit}select{width:100%;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);margin:4px 0}
+ .btn{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;padding:10px 14px;cursor:pointer}
+ .btn.pri{background:var(--pri);color:#fff;border-color:var(--pri)} button:disabled,select:disabled{opacity:.45}
+ .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+ #rec{width:120px;height:120px;border-radius:50%;border:0;background:var(--pri);color:#fff;font-size:16px;font-weight:700;display:block;margin:10px auto;touch-action:manipulation}
+ #rec.on{background:var(--no)}
+ #status{text-align:center;font-weight:600;min-height:24px}
+ #meter{height:10px;border-radius:5px;background:var(--line);overflow:hidden;margin:8px 0}#meter i{display:block;height:100%;width:0;background:var(--ok)}
+ .res{border-radius:10px;padding:10px;margin-top:8px;border:1px solid var(--line)}
+ .ok{color:var(--ok)}.no{color:var(--no)}.warn{color:var(--warn)}
+ table{width:100%;border-collapse:collapse;font-size:13px}td,th{border-bottom:1px solid var(--line);padding:5px 3px;text-align:left}
+ #log{font:11.5px/1.4 ui-monospace,Menlo,monospace;white-space:pre-wrap;max-height:340px;overflow:auto;background:var(--bg);border-radius:8px;padding:8px}
+ textarea{width:100%;font:12px ui-monospace,Menlo,monospace}
+ progress{width:100%}
+ label{display:flex;gap:6px;align-items:center;font-size:14px;margin:4px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+ <h1>Thử nghiệm phương án B</h1>
+ <div class="mut">Ghi âm và nhận dạng giọng nói ngay trên máy · không dùng nhận giọng nói của Safari · không gửi giọng nói ra ngoài</div>
+ <div class="mut" id="env"></div>
+
+ <div class="card">
+  <b>1. Tải mô hình nhận dạng</b>
+  <select id="model">
+   <option value="onnx-community/moonshine-tiny-ONNX">Moonshine Tiny (nhỏ, nhanh – khuyến nghị thử trước)</option>
+   <option value="lucascho/moonshine-tiny-accent-ONNX">Moonshine Tiny – bản tinh chỉnh cho giọng người học (cộng đồng)</option>
+   <option value="onnx-community/whisper-tiny.en">Whisper Tiny (tiếng Anh)</option>
+   <option value="onnx-community/moonshine-base-ONNX">Moonshine Base (lớn hơn, chính xác hơn, chậm hơn)</option>
+  </select>
+  <select id="device">
+   <option value="wasm">Bộ xử lý: WASM / CPU – bản nén q8 (khuyến nghị, tải ít)</option>
+   <option value="webgpu">Bộ xử lý: WebGPU / GPU (thử sau, tải nhiều hơn)</option>
+  </select>
+  <div class="row"><button class="btn pri" id="bLoad">Tải mô hình</button><span class="mut" id="loadinfo"></span></div>
+  <progress id="prog" max="100" value="0" hidden></progress>
+ </div>
+
+ <div class="card">
+  <b>2. Đọc câu</b>
+  <select id="target"></select>
+  <label><input type="checkbox" id="autostop" checked> Tự dừng khi ngừng nói (tối đa 8 giây)</label>
+  <label><input type="checkbox" id="keep"> Giữ micro mở giữa các lần (mặc định: mở/đóng mỗi lần như App)</label>
+  <div class="row"><button class="btn" id="bSample">Nghe câu mẫu (MP3 của App)</button><span class="mut" id="sampleinfo"></span></div>
+  <button id="rec">Bấm để ghi</button>
+  <div id="meter"><i></i></div>
+  <div id="status">Tải mô hình rồi bấm ghi. Có thể ghi trước để kiểm tra micro.</div>
+  <div id="result"></div>
+ </div>
+
+ <div class="card">
+  <b>3. Tổng hợp</b>
+  <table id="sum"></table>
+ </div>
+
+ <div class="card">
+  <div class="row" style="justify-content:space-between"><b>4. Nhật ký</b>
+   <span class="row"><button class="btn pri" id="bCopy">Sao chép toàn bộ nhật ký</button><button class="btn" id="bClear">Xóa</button></span></div>
+  <div id="copybox"></div>
+  <div id="log"></div>
+ </div>
+</div>
+
+<script type="module">
+const VER='asr-test 1.0';
+const TF_URL='https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
+const $=id=>document.getElementById(id.replace(/^#/,''));
+const LSg=k=>{try{return localStorage.getItem(k)}catch(e){return null}},LSs=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
+const PAGE=Math.random().toString(36).slice(2,7);
+const TARGETS=['Nice to meet you.',"My name is Lan and I'm an administrative assistant.",'I have three years of experience in office work.','I handle all the paperwork for new contracts.','I studied office administration at college.','I worked as a secretary for the sales director.'];
+
+/* ---------- Môi trường ---------- */
+function env(){const u=navigator.userAgent,v=/Version\/(\d+(?:\.\d+)*)/.exec(u),ios=/OS (\d+)_(\d+)/.exec(u);
+ const br=/CriOS/.test(u)?'Chrome iOS':/FxiOS/.test(u)?'Firefox iOS':/Safari/.test(u)&&/iPhone|iPad/.test(u)?'Safari iOS':/Android/.test(u)?'Android':'máy tính';
+ return VER+' · trang '+PAGE+' · '+br+(v?' · Safari '+v[1]+' (≈ iOS '+v[1].split('.')[0]+')':ios?' · iOS '+ios[1]+'.'+ios[2]:'')+' · WebGPU: '+(navigator.gpu?'có':'không')+' · getUserMedia: '+(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia?'có':'không')+' · AudioWorklet: '+(window.AudioWorkletNode?'có':'không')+' · nhận giọng nói của Safari: KHÔNG dùng'}
+$('#env').textContent=env();
+
+/* ---------- Nhật ký ---------- */
+let LOG=[];try{LOG=JSON.parse(LSg('asr1-log')||'[]');if(!Array.isArray(LOG))LOG=[]}catch(e){LOG=[]}
+let SUM={};try{SUM=JSON.parse(LSg('asr1-sum')||'{}')||{}}catch(e){SUM={}}
+function clock(){const d=new Date(),p=(n,l=2)=>String(n).padStart(l,'0');return p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds())+'.'+p(d.getMilliseconds(),3)}
+function log(m){LOG.push('['+clock()+'][P:'+PAGE+'] '+m);if(LOG.length>4000)LOG=LOG.slice(-4000);LSs('asr1-log',JSON.stringify(LOG));const el=$('#log');el.textContent=LOG.slice(-300).join('\n');el.scrollTop=el.scrollHeight}
+function status(t){$('#status').textContent=t}
+function saveSum(){LSs('asr1-sum',JSON.stringify(SUM));renderSum()}
+function stat(k){const c=SUM[k]||(SUM[k]={a:0,sig:0,flat:0,asr:0,ms:0,match:0,full:0});return c}
+function renderSum(){let h='<tr><th>Mô hình · bộ xử lý</th><th>Lần ghi</th><th>Có tín hiệu</th><th>Phẳng</th><th>Đã nhận dạng</th><th>TB thời gian</th><th>TB độ khớp</th><th>Khớp 100%</th></tr>';
+ Object.keys(SUM).forEach(k=>{const c=SUM[k];h+=`<tr><td>${k}</td><td>${c.a}</td><td class="ok">${c.sig}</td><td class="no">${c.flat}</td><td>${c.asr}</td><td>${c.asr?(c.ms/c.asr/1000).toFixed(2)+' s':'-'}</td><td>${c.asr?Math.round(c.match/c.asr)+'%':'-'}</td><td>${c.full}</td></tr>`});$('#sum').innerHTML=h}
+log('=== mở trang · '+env());renderSum();
+
+/* ---------- Mô hình ---------- */
+let TF=null,ASR=null,ASR_KEY='chưa tải mô hình',loading=false;
+function pickDevice(){const d=$('#device').value;return d==='webgpu'&&!navigator.gpu?'wasm':d}
+async function loadModel(){if(loading)return;loading=true;const model=$('#model').value,device=pickDevice();
+ $('#bLoad').disabled=true;$('#prog').hidden=false;$('#prog').value=0;const t0=performance.now();let bytes=0;const files={};
+ try{
+  if(!TF){status('Đang tải thư viện…');log('tải thư viện Transformers.js '+TF_URL);TF=await import(TF_URL);TF.env.allowLocalModels=false;log('thư viện sẵn sàng sau '+Math.round(performance.now()-t0)+' ms')}
+  status('Đang tải mô hình '+model+' ('+device+')…');log('tải mô hình '+model+' · '+device);
+  const opts={device,progress_callback:p=>{if(p.status==='progress'&&p.total){files[p.file]=[p.loaded,p.total];let L=0,T=0;Object.values(files).forEach(x=>{L+=x[0];T+=x[1]});bytes=T;$('#prog').value=T?Math.round(L/T*100):0;$('#loadinfo').textContent=(L/1e6).toFixed(1)+' / '+(T/1e6).toFixed(1)+' MB'}}};
+  if(device==='wasm')opts.dtype='q8';
+  ASR=null;ASR=await TF.pipeline('automatic-speech-recognition',model,opts);
+  const ms=Math.round(performance.now()-t0);ASR_KEY=model.split('/')[1]+' · '+device;
+  log('MÔ HÌNH SẴN SÀNG: '+ASR_KEY+' · '+(ms/1000).toFixed(1)+' s · đã tải '+(bytes/1e6).toFixed(1)+' MB (0 MB = lấy từ bộ nhớ của trình duyệt)');
+  $('#loadinfo').textContent='Sẵn sàng sau '+(ms/1000).toFixed(1)+' s'+(bytes?' · '+(bytes/1e6).toFixed(1)+' MB':' · từ bộ nhớ máy');status('Mô hình sẵn sàng – bấm ghi và đọc câu');
+  // Lần chạy đầu (khởi động) để đo riêng thời gian "làm nóng"
+  const w0=performance.now();await ASR(new Float32Array(16000));log('khởi động mô hình (1 giây im lặng): '+Math.round(performance.now()-w0)+' ms');
+ }catch(e){log('LỖI tải mô hình: '+(e&&e.message||e));status('Không tải được mô hình: '+(e&&e.message||e));if(device==='webgpu')status($('#status').textContent+' – thử chọn WASM');}
+ finally{loading=false;$('#bLoad').disabled=false;$('#prog').hidden=true}}
+$('#bLoad').onclick=loadModel;
+
+/* ---------- Ghi âm (getUserMedia + Web Audio) ---------- */
+let AC=null,stream=null,node=null,src=null,chunks=[],recOn=false,attempt=0,tStart=0,peak=0,lastLoud=0,heardSpeech=false,autoT=0,meterRAF=0,curLevel=0;
+const WORKLET=`class R extends AudioWorkletProcessor{process(i){const c=i[0]&&i[0][0];if(c)this.port.postMessage(c.slice(0));return true}}registerProcessor('rec-proc',R)`;
+async function ensureAC(){if(!AC){AC=new (window.AudioContext||window.webkitAudioContext)();log('tạo AudioContext · '+AC.sampleRate+' Hz · trạng thái '+AC.state);
+  if(AC.audioWorklet){try{await AC.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET],{type:'text/javascript'})));log('AudioWorklet sẵn sàng')}catch(e){log('AudioWorklet lỗi, dùng ScriptProcessor: '+e.message)}}}
+ if(AC.state!=='running'){try{await AC.resume()}catch(e){}log('AudioContext → '+AC.state)}}
+function onChunk(c){if(!recOn)return;chunks.push(c);let m=0;for(let i=0;i<c.length;i++){const v=Math.abs(c[i]);if(v>m)m=v}curLevel=m;if(m>peak)peak=m;
+ const now=performance.now();if(m>0.04){lastLoud=now;if(!heardSpeech&&now-tStart>150){heardSpeech=true;log('#'+attempt+' phát hiện tiếng nói sau '+Math.round(now-tStart)+' ms')}}
+ if($('#autostop').checked&&heardSpeech&&now-lastLoud>1200)stopRec('tự dừng sau khi ngừng nói')}
+async function startRec(){if(recOn)return;attempt++;const n=attempt;chunks=[];peak=0;heardSpeech=false;curLevel=0;
+ try{await ensureAC();
+  if(!stream||!$('#keep').checked||stream.getAudioTracks().every(t=>t.readyState!=='live')){
+   const t0=performance.now();stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+   const tr=stream.getAudioTracks()[0];log('#'+n+' getUserMedia OK sau '+Math.round(performance.now()-t0)+' ms · thiết bị: '+(tr.label?'có tên':'?')+' · readyState='+tr.readyState+' · muted='+tr.muted);
+   tr.onmute=()=>log('#'+n+' track BỊ TẮT TIẾNG (mute)');tr.onunmute=()=>log('#'+n+' track hết tắt tiếng (unmute)');tr.onended=()=>log('#'+n+' track kết thúc (ended)')}
+  else log('#'+n+' dùng lại luồng micro đang mở · muted='+stream.getAudioTracks()[0].muted);
+  src=AC.createMediaStreamSource(stream);
+  if(AC.audioWorklet&&window.AudioWorkletNode){try{node=new AudioWorkletNode(AC,'rec-proc');node.port.onmessage=e=>onChunk(e.data)}catch(e){node=null}}
+  if(!node){node=AC.createScriptProcessor(4096,1,1);node.onaudioprocess=e=>onChunk(new Float32Array(e.inputBuffer.getChannelData(0)))}
+  src.connect(node);const mute=AC.createGain();mute.gain.value=0;node.connect(mute);mute.connect(AC.destination);node._mute=mute;
+  recOn=true;tStart=performance.now();lastLoud=tStart;$('#rec').classList.add('on');$('#rec').textContent='Bấm để dừng';status('Đang ghi… hãy đọc câu');$('#result').innerHTML='';
+  autoT=setTimeout(()=>stopRec('đủ 8 giây'),8000);meter();log('#'+n+' BẮT ĐẦU GHI');
+ }catch(e){log('#'+n+' LỖI mở micro: '+e.name+' '+e.message);status('Không mở được micro: '+e.name+' – kiểm tra quyền micro của Safari');cleanup(true)}}
+function meter(){cancelAnimationFrame(meterRAF);const f=()=>{$('#meter').firstElementChild.style.width=Math.min(100,curLevel*250)+'%';if(recOn)meterRAF=requestAnimationFrame(f);else $('#meter').firstElementChild.style.width='0'};f()}
+function cleanup(force){try{if(src)src.disconnect()}catch(e){}try{if(node){node.disconnect();if(node._mute)node._mute.disconnect();if(node.port)node.port.onmessage=null}}catch(e){}src=null;node=null;
+ if(stream&&(force||!$('#keep').checked)){stream.getTracks().forEach(t=>t.stop());stream=null}}
+async function stopRec(why){if(!recOn)return;recOn=false;clearTimeout(autoT);const n=attempt,dur=(performance.now()-tStart)/1000;cleanup(false);$('#rec').classList.remove('on');$('#rec').textContent='Bấm để ghi';
+ let len=0;chunks.forEach(c=>len+=c.length);const pcm=new Float32Array(len);let o=0;chunks.forEach(c=>{pcm.set(c,o);o+=c.length});chunks=[];
+ let ss=0;for(let i=0;i<pcm.length;i++)ss+=pcm[i]*pcm[i];const rms=pcm.length?Math.sqrt(ss/pcm.length):0,db=rms>0?20*Math.log10(rms):-120;
+ const flat=peak<0.01;const k=ASR?ASR_KEY:'chưa tải mô hình';const c=stat(k);c.a++;if(flat)c.flat++;else c.sig++;
+ log('#'+n+' DỪNG ('+why+') · '+dur.toFixed(1)+' s · '+len+' mẫu @'+(AC?AC.sampleRate:'?')+' Hz · đỉnh '+peak.toFixed(3)+' · RMS '+db.toFixed(1)+' dBFS · '+(flat?'TÍN HIỆU PHẲNG (micro không thu được)':'có tín hiệu')+(heardSpeech?'':' · không phát hiện tiếng nói'));
+ const tgt=$('#target').value;let html=`<div class="res ${flat?'no':'ok'}">Lần ${n}: ${dur.toFixed(1)} giây · mức âm ${db.toFixed(0)} dBFS · ${flat?'<b>tín hiệu phẳng – micro không thu được</b>':'có tín hiệu'}</div>`;$('#result').innerHTML=html;
+ if(flat||!ASR){saveSum();status(flat?'Micro không thu được tiếng – thử lại':'Đã ghi. Tải mô hình để nhận dạng.');return}
+ status('Đang nhận dạng…');const t0=performance.now();
+ try{const a16=await resample(pcm,AC.sampleRate,16000);const out=await ASR(a16);const ms=Math.round(performance.now()-t0),text=(out&&out.text||'').trim();
+  const m=match(tgt,text);c.asr++;c.ms+=ms;c.match+=m.pct;if(m.pct===100)c.full++;saveSum();
+  log('#'+n+' NHẬN DẠNG xong sau '+ms+' ms · '+(text?text.split(/\s+/).length:0)+' từ · độ khớp '+m.pct+'% ('+m.hit+'/'+m.total+' từ)');
+  $('#result').innerHTML=html+`<div class="res"><div class="mut">Máy nghe được (sau ${(ms/1000).toFixed(2)} giây):</div><div style="font-size:18px">${esc(text)||'<i>(không có chữ)</i>'}</div><div>Độ khớp với câu mẫu: <b class="${m.pct>=80?'ok':m.pct>=50?'warn':'no'}">${m.pct}%</b> · thiếu/sai: ${m.miss.map(esc).join(', ')||'không'}</div></div>`;
+  status('Xong – bấm ghi để thử lại');
+ }catch(e){log('#'+n+' LỖI nhận dạng: '+(e&&e.message||e));status('Lỗi nhận dạng: '+(e&&e.message||e));saveSum()}}
+async function resample(pcm,from,to){if(from===to)return pcm;const frames=Math.ceil(pcm.length*to/from);if(!frames)return new Float32Array(0);
+ const oc=new OfflineAudioContext(1,frames,to),b=oc.createBuffer(1,pcm.length,from);b.copyToChannel(pcm,0);const s=oc.createBufferSource();s.buffer=b;s.connect(oc.destination);s.start();const r=await oc.startRendering();return r.getChannelData(0)}
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function words(s){return String(s).toLowerCase().replace(/[’']/g,"'").replace(/[^a-z0-9' ]+/g,' ').split(/\s+/).filter(Boolean)}
+function match(t,h){const a=words(t),b=words(h),n=a.length,m=b.length,D=Array.from({length:n+1},()=>new Array(m+1).fill(0));
+ for(let i=1;i<=n;i++)for(let j=1;j<=m;j++)D[i][j]=a[i-1]===b[j-1]?D[i-1][j-1]+1:Math.max(D[i-1][j],D[i][j-1]);
+ const hit=D[n][m],got=new Set();let i=n,j=m;while(i&&j){if(a[i-1]===b[j-1]){got.add(i-1);i--;j--}else if(D[i-1][j]>=D[i][j-1])i--;else j--}
+ return {pct:n?Math.round(hit/n*100):0,hit,total:n,miss:a.filter((w,k)=>!got.has(k))}}
+$('#rec').onclick=()=>recOn?stopRec('người dùng bấm dừng'):startRec();
+
+/* ---------- Câu mẫu: dùng MP3 của App (cùng trang GitHub) – kiểm tra phát âm thanh rồi ghi âm ---------- */
+TARGETS.forEach(t=>{const o=document.createElement('option');o.value=t;o.textContent=t;$('#target').appendChild(o)});
+let AIDX=null,sampleEl=null;
+async function playSample(){const t=$('#target').value,key=t.toLowerCase().replace(/\s+/g,' ').trim();
+ try{if(!AIDX){const r=await fetch('/tieng-anh/audio/index.json');AIDX=r.ok?await r.json():{}}}catch(e){AIDX={}}
+ const c=AIDX[key];if(!c){$('#sampleinfo').textContent='Không có file mẫu cho câu này';log('không có MP3 mẫu cho câu đã chọn');return}
+ if(sampleEl)sampleEl.pause();sampleEl=new Audio('/tieng-anh/audio/'+c[0]+'.mp3');sampleEl.setAttribute('playsinline','');
+ sampleEl.onloadedmetadata=()=>{sampleEl.currentTime=Math.max(0,c[1]-0.05);sampleEl.play().catch(e=>log('phát mẫu lỗi '+e.name))};
+ const tick=()=>{if(!sampleEl)return;if(sampleEl.currentTime>=c[2]+0.05){sampleEl.pause();log('phát mẫu xong');$('#sampleinfo').textContent='Đã phát mẫu – bấm ghi';return}requestAnimationFrame(tick)};
+ sampleEl.onplay=()=>{log('phát MP3 mẫu');requestAnimationFrame(tick)};$('#sampleinfo').textContent='Đang phát…'}
+$('#bSample').onclick=playSample;
+
+/* ---------- Sao chép / xóa ---------- */
+$('#bCopy').onclick=()=>{const head='=== '+env()+'\n=== UA: '+navigator.userAgent+'\n=== Tổng hợp:\n'+Object.keys(SUM).map(k=>{const c=SUM[k];return k+': ghi '+c.a+' · có tín hiệu '+c.sig+' · phẳng '+c.flat+' · nhận dạng '+c.asr+(c.asr?' · TB '+(c.ms/c.asr/1000).toFixed(2)+' s · TB khớp '+Math.round(c.match/c.asr)+'% · khớp 100%: '+c.full:'')}).join('\n')+'\n=== Nhật ký:\n';
+ const txt=head+LOG.join('\n');const show=()=>{$('#copybox').innerHTML='<textarea rows="8" readonly></textarea><p class="mut">Chọn toàn bộ chữ trong ô rồi sao chép.</p>';const x=$('#copybox').querySelector('textarea');x.value=txt;x.focus();x.select()};
+ try{navigator.clipboard.writeText(txt).then(()=>status('Đã sao chép nhật ký ('+LOG.length+' dòng)'),show)}catch(e){show()}};
+$('#bClear').onclick=()=>{if(recOn)return;if(!confirm('Xóa nhật ký và số liệu của trang thử nghiệm này?'))return;LOG=[];SUM={};LSs('asr1-log','[]');saveSum();$('#log').textContent=''};
+document.addEventListener('visibilitychange',()=>{log('trang '+(document.visibilityState==='hidden'?'bị ẩn':'hiện lại')+(AC?' · AudioContext '+AC.state:''));if(document.visibilityState==='hidden'&&recOn)stopRec('trang bị ẩn')});
+window.__ASRT={startRec,stopRec,get SUM(){return SUM},match,setASR:(f,k)=>{ASR=f;ASR_KEY=k}};   // chỉ để kiểm thử tự động
+</script>
+</body>
+</html>
